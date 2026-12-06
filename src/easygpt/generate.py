@@ -21,7 +21,17 @@ def top_p_filter(probs: Tensor, top_p: float) -> Tensor:
         outside the "nucleus" are set to 0 and the remaining ones are
         renormalized to sum to 1. The most likely token is always kept.
     """
-    raise NotImplementedError("Exercise: top_p_filter (docs/part1/sampling.md)")
+    # On trie les probabilités par ordre décroissant
+    probs_triees, indices = torch.sort(probs, dim=-1, descending=True)
+    cumul = torch.cumsum(probs_triees, dim=-1)
+    # On garde un token si la masse des tokens PLUS probables que lui est < top_p :
+    # c'est le plus petit ensemble de masse >= top_p (et le premier est toujours gardé)
+    garder = (cumul - probs_triees) < top_p
+    garder[..., 0] = True
+    probs_triees = probs_triees * garder
+    # On remet chaque probabilité à sa place d'origine puis on renormalise
+    filtrees = torch.zeros_like(probs).scatter(-1, indices, probs_triees)
+    return filtrees / filtrees.sum(dim=-1, keepdim=True)
 
 
 def sample_next_token(
@@ -42,7 +52,14 @@ def sample_next_token(
     Returns:
         A ``torch.long`` tensor of shape ``(batch,)``.
     """
-    raise NotImplementedError("Exercise: sample_next_token (docs/part1/sampling.md)")
+    if temperature == 0:
+        # Décodage glouton : toujours le token le plus probable
+        return logits.argmax(dim=-1)
+    # Température < 1 : distribution plus piquée ; > 1 : plus plate
+    probs = softmax(logits / temperature, dim=-1)
+    if top_p < 1.0:
+        probs = top_p_filter(probs, top_p)
+    return torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
 
 
 @torch.no_grad()
@@ -67,4 +84,15 @@ def generate(
         The list of *new* token ids (the prompt is not included).
     """
     device = next(model.parameters()).device
-    raise NotImplementedError("Exercise: generate (docs/part1/sampling.md)")
+    ids = list(prompt_ids)
+    nouveaux = []
+    for _ in range(max_new_tokens):
+        # Le modèle ne voit que les context_length derniers tokens
+        contexte = torch.tensor(ids[-context_length:], dtype=torch.long, device=device)[None, :]
+        logits = model(contexte)[:, -1, :]          # logits de la DERNIÈRE position
+        suivant = sample_next_token(logits, temperature, top_p, generator).item()
+        ids.append(suivant)
+        nouveaux.append(suivant)
+        if eos_id is not None and suivant == eos_id:
+            break
+    return nouveaux

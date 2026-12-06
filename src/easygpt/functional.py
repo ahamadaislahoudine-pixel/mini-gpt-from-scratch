@@ -19,7 +19,11 @@ def softmax(x: Tensor, dim: int = -1) -> Tensor:
         A tensor with the same shape as ``x``, non-negative, whose slices along
         ``dim`` sum to 1.
     """
-    raise NotImplementedError("Exercise: softmax (docs/part1/bigram.md)")
+    # Stabilité numérique : on soustrait le maximum avant l'exponentielle
+    # (ça ne change pas le résultat car softmax(x - c) = softmax(x)).
+    x_max = x.max(dim=dim, keepdim=True).values
+    exp_x = torch.exp(x - x_max)
+    return exp_x / exp_x.sum(dim=dim, keepdim=True)
 
 
 def cross_entropy(logits: Tensor, targets: Tensor) -> Tensor:
@@ -34,9 +38,17 @@ def cross_entropy(logits: Tensor, targets: Tensor) -> Tensor:
         A scalar tensor: the mean over all leading positions of
         ``-log softmax(logits)[target]``.
     """
-    raise NotImplementedError("Exercise: cross_entropy (docs/part1/bigram.md)")
+    # -log softmax(logits)[cible] = logsumexp(logits) - logits[cible]
+    # logsumexp calculé de façon stable : m + log(sum(exp(logits - m)))
+    m = logits.max(dim=-1, keepdim=True).values
+    log_sum_exp = m.squeeze(-1) + torch.log(torch.exp(logits - m).sum(dim=-1))
+    # Logit de la bonne classe pour chaque position
+    logit_cible = logits.gather(-1, targets.unsqueeze(-1)).squeeze(-1)
+    # Moyenne sur toutes les positions (batch et séquence)
+    return (log_sum_exp - logit_cible).mean()
 
 
 def silu(x: Tensor) -> Tensor:
     """SiLU (a.k.a. Swish) activation ``x * sigmoid(x)``, elementwise."""
-    raise NotImplementedError("Exercise: silu (docs/part1/transformer.md)")
+    # SiLU(x) = x * sigmoïde(x)
+    return x * torch.sigmoid(x)

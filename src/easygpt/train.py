@@ -32,7 +32,15 @@ def save_checkpoint(
     ``extra`` is an optional dictionary of plain Python objects (configuration,
     tokenizer, ...) stored alongside under the key ``"extra"``.
     """
-    raise NotImplementedError("Exercise: save_checkpoint (docs/part1/training.md)")
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict() if optimizer is not None else None,
+            "iteration": iteration,
+            "extra": extra if extra is not None else {},
+        },
+        out,
+    )
 
 
 def load_checkpoint(
@@ -41,7 +49,11 @@ def load_checkpoint(
     optimizer: torch.optim.Optimizer | None = None,
 ) -> int:
     """Restore ``model`` (and ``optimizer`` if given) from ``src``; return the iteration."""
-    raise NotImplementedError("Exercise: load_checkpoint (docs/part1/training.md)")
+    checkpoint = torch.load(src, map_location="cpu")
+    model.load_state_dict(checkpoint["model"])
+    if optimizer is not None and checkpoint["optimizer"] is not None:
+        optimizer.load_state_dict(checkpoint["optimizer"])
+    return checkpoint["iteration"]
 
 
 def read_checkpoint_extra(src: PathOrFile) -> dict:
@@ -60,7 +72,16 @@ def evaluate(
     generator: torch.Generator | None = None,
 ) -> float:
     """Average cross-entropy of ``model`` over ``num_batches`` random batches of ``data``."""
-    raise NotImplementedError("Exercise: evaluate (docs/part1/training.md)")
+    etait_en_entrainement = model.training
+    model.eval()
+    pertes = []
+    for _ in range(num_batches):
+        x, y = get_batch(data, batch_size, context_length, device, generator)
+        pertes.append(cross_entropy(model(x), y).item())
+    if etait_en_entrainement:
+        model.train()
+    # Perte moyenne sur les lots tirés au hasard
+    return float(sum(pertes) / len(pertes))
 
 
 def train(
@@ -120,5 +141,26 @@ def train(
                 flush=True,
             )
 
-    raise NotImplementedError("Exercise: train (docs/part1/training.md)")
+    for t in range(config.max_steps):
+        # 1. taux d'apprentissage du moment (échauffement puis cosinus)
+        lr = lr_cosine_schedule(t, config.lr_max, config.lr_min, config.warmup_steps, config.max_steps)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+        # 2. un lot de séquences et la perte d'entropie croisée
+        x, y = get_batch(train_data, config.batch_size, context_length, device, data_gen)
+        loss = cross_entropy(model(x), y)
+        # 3. rétropropagation, écrêtage du gradient, pas d'optimisation
+        optimizer.zero_grad()
+        loss.backward()
+        clip_grad_norm(model.parameters(), config.grad_clip)
+        optimizer.step()
+
+        history["step"].append(t)
+        history["train_loss"].append(loss.item())
+        history["lr"].append(lr)
+        if log and t % config.log_interval == 0:
+            print(f"step {t:6d} | train loss {loss.item():.4f} | lr {lr:.2e}", flush=True)
+        # 4. évaluation régulière sur les données de validation (et à la fin)
+        if (t + 1) % config.eval_interval == 0 or t + 1 == config.max_steps:
+            run_eval(t + 1)
     return history

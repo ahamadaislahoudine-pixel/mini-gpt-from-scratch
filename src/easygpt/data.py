@@ -16,7 +16,11 @@ class CharTokenizer:
     """
 
     def __init__(self, text: str):
-        raise NotImplementedError("Exercise: CharTokenizer.__init__ (docs/part1/data.md)")
+        # Vocabulaire = caractères distincts du texte, triés (l'ordre est donc reproductible)
+        self.chars = sorted(set(text))
+        # Tables de correspondance caractère -> id et id -> caractère
+        self.stoi = {c: i for i, c in enumerate(self.chars)}
+        self.itos = {i: c for i, c in enumerate(self.chars)}
 
     @property
     def vocab_size(self) -> int:
@@ -24,11 +28,13 @@ class CharTokenizer:
 
     def encode(self, text: str) -> list[int]:
         """Return the list of ids of the characters of ``text``."""
-        raise NotImplementedError("Exercise: CharTokenizer.encode (docs/part1/data.md)")
+        # Un caractère = un token : on remplace chaque caractère par son id
+        return [self.stoi[c] for c in text]
 
     def decode(self, ids: list[int]) -> str:
         """Inverse of :meth:`encode`."""
-        raise NotImplementedError("Exercise: CharTokenizer.decode (docs/part1/data.md)")
+        # Opération inverse : on recolle les caractères correspondant aux ids
+        return "".join(self.itos[i] for i in ids)
 
     # -- serialization (given) ----------------------------------------------
     def to_dict(self) -> dict:
@@ -61,4 +67,12 @@ def get_batch(
         ``x[b] = data[s : s + T]`` and ``y[b] = data[s + 1 : s + T + 1]`` for a
         start position ``s`` drawn uniformly among all valid positions.
     """
-    raise NotImplementedError("Exercise: get_batch (docs/part1/data.md)")
+    # Une fenêtre commençant en s utilise data[s : s + T + 1] (entrée + cible
+    # décalée d'un cran), donc s doit vérifier s + T + 1 <= len(data).
+    n_starts = len(data) - context_length
+    starts = torch.randint(0, n_starts, (batch_size,), generator=generator)
+    # x = les T tokens de la fenêtre, y = les mêmes décalés d'une position :
+    # à chaque position, le modèle doit prédire le token suivant.
+    x = torch.stack([torch.from_numpy(data[s : s + context_length].astype(np.int64)) for s in starts.tolist()])
+    y = torch.stack([torch.from_numpy(data[s + 1 : s + 1 + context_length].astype(np.int64)) for s in starts.tolist()])
+    return x.to(device), y.to(device)

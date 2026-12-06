@@ -19,7 +19,8 @@ def causal_mask(seq_len: int, device=None) -> Tensor:
     Entry ``(i, j)`` is ``True`` when query ``i`` may attend to key ``j``,
     that is when ``j <= i``.
     """
-    raise NotImplementedError("Exercise: causal_mask (docs/part1/attention.md)")
+    # Matrice triangulaire inférieure : la requête i voit les clés j <= i (pas le futur)
+    return torch.tril(torch.ones(seq_len, seq_len, dtype=torch.bool, device=device))
 
 
 def scaled_dot_product_attention(
@@ -38,7 +39,15 @@ def scaled_dot_product_attention(
     Returns:
         Tensor of shape ``(..., n_queries, d_v)``.
     """
-    raise NotImplementedError("Exercise: scaled_dot_product_attention (docs/part1/attention.md)")
+    d_k = q.shape[-1]
+    # Scores de similarité requête/clé, divisés par sqrt(d_k) pour garder une variance ~1
+    scores = q @ k.transpose(-2, -1) / math.sqrt(d_k)
+    if mask is not None:
+        # Positions interdites : score -inf, donc probabilité exactement 0 après softmax
+        scores = scores.masked_fill(~mask, float("-inf"))
+    weights = softmax(scores, dim=-1)
+    # Chaque requête reçoit une moyenne pondérée des valeurs
+    return weights @ v
 
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -58,7 +67,13 @@ class RotaryPositionalEmbedding(nn.Module):
         self.theta = theta
         self.d_k = d_k
         self.max_seq_len = max_seq_len
-        raise NotImplementedError("Exercise: RotaryPositionalEmbedding.__init__ (docs/part1/rope.md)")
+        # Fréquences theta^(-2k/d_k) pour k = 0..d_k/2-1
+        inv_freq = theta ** (-torch.arange(0, d_k, 2, dtype=torch.float32, device=device) / d_k)
+        positions = torch.arange(max_seq_len, dtype=torch.float32, device=device)
+        angles = positions[:, None] * inv_freq[None, :]          # (max_seq_len, d_k/2)
+        # Tables précalculées, non sauvegardées dans les checkpoints (persistent=False)
+        self.register_buffer("cos", torch.cos(angles), persistent=False)
+        self.register_buffer("sin", torch.sin(angles), persistent=False)
 
     def forward(self, x: Tensor, token_positions: Tensor | None = None) -> Tensor:
         """Rotate ``x`` of shape ``(..., seq_len, d_k)``.
@@ -74,7 +89,15 @@ class RotaryPositionalEmbedding(nn.Module):
         """
         if token_positions is None:
             token_positions = torch.arange(x.shape[-2], device=x.device)
-        raise NotImplementedError("Exercise: RotaryPositionalEmbedding.forward (docs/part1/rope.md)")
+        cos = self.cos[token_positions]                          # (..., seq_len, d_k/2)
+        sin = self.sin[token_positions]
+        x_pair = x[..., 0::2]                                     # coordonnées 2k
+        x_impair = x[..., 1::2]                                   # coordonnées 2k+1
+        # Rotation de chaque couple (x_2k, x_2k+1) d'un angle qui dépend de la position
+        rot_pair = x_pair * cos - x_impair * sin
+        rot_impair = x_pair * sin + x_impair * cos
+        # On ré-entrelace les deux moitiés : (r0, r1, r2, r3, ...)
+        return torch.stack((rot_pair, rot_impair), dim=-1).flatten(-2).to(x.dtype)
 
 
 class MultiHeadSelfAttention(nn.Module):
@@ -103,8 +126,28 @@ class MultiHeadSelfAttention(nn.Module):
         self.num_heads = num_heads
         self.d_head = d_model // num_heads
         self.rope = rope
-        raise NotImplementedError("Exercise: MultiHeadSelfAttention.__init__ (docs/part1/attention.md)")
+        self.q_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.k_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.v_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.output_proj = Linear(d_model, d_model, device=device, dtype=dtype)
 
     def forward(self, x: Tensor, token_positions: Tensor | None = None) -> Tensor:
         """Map ``(batch, seq_len, d_model)`` to ``(batch, seq_len, d_model)``."""
-        raise NotImplementedError("Exercise: MultiHeadSelfAttention.forward (docs/part1/attention.md)")
+        *batch, seq_len, _ = x.shape
+
+        def separer_tetes(t):
+            # (..., T, d_model) -> (..., num_heads, T, d_head)
+            return t.view(*batch, seq_len, self.num_heads, self.d_head).transpose(-3, -2)
+
+        q = separer_tetes(self.q_proj(x))
+        k = separer_tetes(self.k_proj(x))
+        v = separer_tetes(self.v_proj(x))
+        if self.rope is not None:
+            # RoPE s'applique aux requêtes et aux clés de chaque tête (pas aux valeurs)
+            q = self.rope(q, token_positions)
+            k = self.rope(k, token_positions)
+        mask = causal_mask(seq_len, device=x.device)
+        out = scaled_dot_product_attention(q, k, v, mask)        # (..., H, T, d_head)
+        # On recolle les têtes : (..., H, T, d_head) -> (..., T, d_model)
+        out = out.transpose(-3, -2).contiguous().view(*batch, seq_len, self.d_model)
+        return self.output_proj(out)

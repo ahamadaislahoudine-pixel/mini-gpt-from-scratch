@@ -21,11 +21,13 @@ class BigramLM(nn.Module):
     def __init__(self, vocab_size: int, device=None, dtype=None):
         super().__init__()
         self.vocab_size = vocab_size
-        raise NotImplementedError("Exercise: BigramLM.__init__ (docs/part1/bigram.md)")
+        # Ligne a de la table = logits du token suivant quand le token courant est a
+        self.logits_table = Embedding(vocab_size, vocab_size, device=device, dtype=dtype)
 
     def forward(self, token_ids: Tensor) -> Tensor:
         """Map ``(batch, seq_len)`` ids to ``(batch, seq_len, vocab_size)`` logits."""
-        raise NotImplementedError("Exercise: BigramLM.forward (docs/part1/bigram.md)")
+        # Le modèle ne regarde que le token courant : simple lecture dans la table
+        return self.logits_table(token_ids)
 
 
 class TransformerBlock(nn.Module):
@@ -48,11 +50,16 @@ class TransformerBlock(nn.Module):
         dtype=None,
     ):
         super().__init__()
-        raise NotImplementedError("Exercise: TransformerBlock.__init__ (docs/part1/transformer.md)")
+        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.attn = MultiHeadSelfAttention(d_model, num_heads, rope=rope, device=device, dtype=dtype)
+        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.ffn = SwiGLU(d_model, d_ff, device=device, dtype=dtype)
 
     def forward(self, x: Tensor, token_positions: Tensor | None = None) -> Tensor:
         """Map ``(batch, seq_len, d_model)`` to ``(batch, seq_len, d_model)``."""
-        raise NotImplementedError("Exercise: TransformerBlock.forward (docs/part1/transformer.md)")
+        # Pré-normalisation + connexions résiduelles : x + f(norm(x))
+        z = x + self.attn(self.ln1(x), token_positions)   # les tokens échangent de l'information
+        return z + self.ffn(self.ln2(z))                   # chaque token est transformé séparément
 
 
 class TransformerLM(nn.Module):
@@ -87,14 +94,28 @@ class TransformerLM(nn.Module):
         super().__init__()
         self.vocab_size = vocab_size
         self.context_length = context_length
-        raise NotImplementedError("Exercise: TransformerLM.__init__ (docs/part1/transformer.md)")
+        self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)
+        # Une seule table RoPE partagée par toutes les couches (pas de paramètre appris)
+        rope = None
+        if rope_theta is not None:
+            rope = RotaryPositionalEmbedding(rope_theta, d_model // num_heads, context_length, device=device)
+        self.layers = nn.ModuleList(
+            [TransformerBlock(d_model, num_heads, d_ff, rope=rope, device=device, dtype=dtype) for _ in range(num_layers)]
+        )
+        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)
 
     def forward(self, token_ids: Tensor) -> Tensor:
         """Map ``(batch, seq_len)`` ids to ``(batch, seq_len, vocab_size)`` logits.
 
         ``seq_len`` must not exceed ``context_length``.
         """
-        raise NotImplementedError("Exercise: TransformerLM.forward (docs/part1/transformer.md)")
+        if token_ids.shape[-1] > self.context_length:
+            raise ValueError("sequence longer than context_length")
+        x = self.token_embeddings(token_ids)          # (batch, T) -> (batch, T, d_model)
+        for layer in self.layers:
+            x = layer(x)                               # empilement des blocs Transformer
+        return self.lm_head(self.ln_final(x))          # (batch, T, vocab_size) : logits
 
 
 def count_parameters(model: nn.Module, exclude_embeddings: bool = False) -> int:

@@ -75,7 +75,23 @@ class AdamW(torch.optim.Optimizer):
                     continue
                 grad = p.grad
                 state = self.state[p]
-                raise NotImplementedError("Exercise: AdamW.step (docs/part1/optimizer.md)")
+                if len(state) == 0:
+                    # Premier passage : moments initialisés à zéro
+                    state["step"] = 0
+                    state["exp_avg"] = torch.zeros_like(p)       # m : moyenne mobile du gradient
+                    state["exp_avg_sq"] = torch.zeros_like(p)    # v : moyenne mobile du gradient au carré
+                state["step"] += 1
+                t = state["step"]
+                m, v = state["exp_avg"], state["exp_avg_sq"]
+                # Décroissance des poids "découplée" (le "W" de AdamW)
+                p.mul_(1 - lr * weight_decay)
+                # Mise à jour des deux moments
+                m.mul_(beta1).add_(grad, alpha=1 - beta1)
+                v.mul_(beta2).add_(grad * grad, alpha=1 - beta2)
+                # Correction du biais (les moments partent de 0)
+                m_hat = m / (1 - beta1**t)
+                v_hat = v / (1 - beta2**t)
+                p.sub_(lr * m_hat / (torch.sqrt(v_hat) + eps))
         return loss
 
 
@@ -89,7 +105,15 @@ def lr_cosine_schedule(
       ``lr_min + 0.5 * (1 + cos(pi * (t - warmup_iters) / (cosine_cycle_iters - warmup_iters))) * (lr_max - lr_min)``
     - if ``t > cosine_cycle_iters``: ``lr_min``
     """
-    raise NotImplementedError("Exercise: lr_cosine_schedule (docs/part1/optimizer.md)")
+    if t < warmup_iters:
+        # Échauffement : montée linéaire de 0 à lr_max
+        return t / warmup_iters * lr_max
+    if t <= cosine_cycle_iters:
+        # Décroissance en demi-cosinus de lr_max à lr_min
+        progres = (t - warmup_iters) / (cosine_cycle_iters - warmup_iters)
+        return lr_min + 0.5 * (1 + math.cos(math.pi * progres)) * (lr_max - lr_min)
+    # Après le cycle : taux constant minimal
+    return lr_min
 
 
 def clip_grad_norm(parameters: Iterable[torch.nn.Parameter], max_norm: float, eps: float = 1e-6) -> float:
@@ -102,4 +126,14 @@ def clip_grad_norm(parameters: Iterable[torch.nn.Parameter], max_norm: float, ep
     Returns:
         The global norm *before* clipping, as a Python float.
     """
-    raise NotImplementedError("Exercise: clip_grad_norm (docs/part1/optimizer.md)")
+    grads = [p.grad for p in parameters if p.grad is not None]
+    if not grads:
+        return 0.0
+    # Norme l2 globale : on considère tous les gradients comme un seul grand vecteur
+    total_norm = torch.sqrt(sum((g.detach().float() ** 2).sum() for g in grads)).item()
+    if total_norm > max_norm:
+        # On réduit tous les gradients du même facteur (la direction est conservée)
+        coef = max_norm / (total_norm + eps)
+        for g in grads:
+            g.mul_(coef)
+    return total_norm

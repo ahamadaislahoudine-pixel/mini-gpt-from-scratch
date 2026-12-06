@@ -35,7 +35,14 @@ def split_on_special_tokens(text: str, special_tokens: Iterable[str]) -> list[st
     >>> split_on_special_tokens("a<|eot|>b", ["<|eot|>"])
     ['a', '<|eot|>', 'b']
     """
-    raise NotImplementedError("Exercise: split_on_special_tokens (docs/part2/bpe-training.md)")
+    special_tokens = list(special_tokens)
+    if not special_tokens:
+        return [text] if text else []
+    # Les plus longs d'abord : en cas de chevauchement, le plus long gagne
+    alternatives = sorted(special_tokens, key=len, reverse=True)
+    motif = "(" + "|".join(regex.escape(tok) for tok in alternatives) + ")"
+    # La parenthèse capturante garde les tokens spéciaux dans le résultat
+    return [morceau for morceau in regex.split(motif, text) if morceau]
 
 
 def count_pretokens(text: str, special_tokens: Iterable[str] = ()) -> dict[Word, int]:
@@ -47,7 +54,15 @@ def count_pretokens(text: str, special_tokens: Iterable[str] = ()) -> dict[Word,
     {(b'h', b'i'): 1, (b' ', b'h', b'i'): 1}
     """
     special_tokens = list(special_tokens)
-    raise NotImplementedError("Exercise: count_pretokens (docs/part2/bpe-training.md)")
+    speciaux = set(special_tokens)
+    compteur: Counter = Counter()
+    for morceau in split_on_special_tokens(text, special_tokens):
+        if morceau in speciaux:
+            continue  # frontière dure : jamais comptée ni fusionnée
+        for pretoken in pretokenize(morceau):
+            # Un pré-token = un tuple d'octets UTF-8 (un octet par élément au départ)
+            compteur[tuple(bytes([b]) for b in pretoken.encode("utf-8"))] += 1
+    return dict(compteur)
 
 
 def count_pairs(word_counts: dict[Word, int]) -> dict[Pair, int]:
@@ -56,7 +71,11 @@ def count_pairs(word_counts: dict[Word, int]) -> dict[Pair, int]:
     >>> count_pairs({(b'a', b'b', b'a', b'b'): 2})
     {(b'a', b'b'): 4, (b'b', b'a'): 2}
     """
-    raise NotImplementedError("Exercise: count_pairs (docs/part2/bpe-training.md)")
+    paires: defaultdict = defaultdict(int)
+    for mot, nb in word_counts.items():
+        for a, b in zip(mot, mot[1:]):
+            paires[(a, b)] += nb   # chaque occurrence compte autant de fois que le mot
+    return dict(paires)
 
 
 def merge_pair(word: Word, pair: Pair) -> Word:
@@ -65,7 +84,17 @@ def merge_pair(word: Word, pair: Pair) -> Word:
     >>> merge_pair((b'a', b'a', b'a'), (b'a', b'a'))
     (b'aa', b'a')
     """
-    raise NotImplementedError("Exercise: merge_pair (docs/part2/bpe-training.md)")
+    a, b = pair
+    resultat = []
+    i = 0
+    while i < len(word):
+        if i + 1 < len(word) and word[i] == a and word[i + 1] == b:
+            resultat.append(a + b)   # fusion des deux tokens adjacents
+            i += 2
+        else:
+            resultat.append(word[i])
+            i += 1
+    return tuple(resultat)
 
 
 def train_bpe(
@@ -89,7 +118,35 @@ def train_bpe(
     vocab: dict[int, bytes] = {i: bytes([i]) for i in range(256)}
     merges: list[Pair] = []
     word_counts = count_pretokens(text, special_tokens)
-    raise NotImplementedError("Exercise: train_bpe (docs/part2/bpe-training.md)")
+    # Version rapide : on ne met à jour que les mots qui contiennent la paire fusionnée.
+    mots = list(word_counts.items())                  # liste de (mot, nombre)
+    paires: Counter = Counter()
+    mots_par_paire: defaultdict = defaultdict(set)    # paire -> indices des mots qui la contiennent
+    for idx, (mot, nb) in enumerate(mots):
+        for pr in zip(mot, mot[1:]):
+            paires[pr] += nb
+            mots_par_paire[pr].add(idx)
+
+    for _ in range(num_merges):
+        if not paires:
+            break
+        meilleure = max(paires.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        merges.append(meilleure)
+        vocab[len(vocab)] = meilleure[0] + meilleure[1]
+        for idx in list(mots_par_paire.pop(meilleure, ())):
+            mot, nb = mots[idx]
+            nouveau = merge_pair(mot, meilleure)
+            if nouveau == mot:
+                continue
+            # On retire les paires de l'ancien mot puis on ajoute celles du nouveau
+            for pr in zip(mot, mot[1:]):
+                paires[pr] -= nb
+                if paires[pr] <= 0:
+                    del paires[pr]
+            for pr in zip(nouveau, nouveau[1:]):
+                paires[pr] += nb
+                mots_par_paire[pr].add(idx)
+            mots[idx] = (nouveau, nb)
     for tok in special_tokens:
         vocab[len(vocab)] = tok.encode("utf-8")
     return vocab, merges
@@ -109,7 +166,19 @@ def train_bpe_naive(
     vocab: dict[int, bytes] = {i: bytes([i]) for i in range(256)}
     merges: list[Pair] = []
     word_counts = count_pretokens(text, special_tokens)
-    raise NotImplementedError("Exercise: train_bpe_naive (docs/part2/bpe-training.md)")
+    for _ in range(num_merges):
+        # On recompte toutes les paires à chaque fusion (simple mais lent)
+        paires = count_pairs(word_counts)
+        if not paires:
+            break  # plus rien à fusionner
+        # Paire la plus fréquente ; à égalité, la plus grande dans l'ordre lexicographique
+        meilleure = max(paires, key=lambda pr: (paires[pr], pr))
+        merges.append(meilleure)
+        vocab[len(vocab)] = meilleure[0] + meilleure[1]
+        nouveaux: Counter = Counter()
+        for mot, nb in word_counts.items():
+            nouveaux[merge_pair(mot, meilleure)] += nb
+        word_counts = dict(nouveaux)
     for tok in special_tokens:
         vocab[len(vocab)] = tok.encode("utf-8")
     return vocab, merges
@@ -154,7 +223,15 @@ class Tokenizer:
         Start from its UTF-8 bytes and repeatedly merge the adjacent pair with
         the lowest rank in ``self.merge_ranks`` until no pair can be merged.
         """
-        raise NotImplementedError("Exercise: Tokenizer.encode_pretoken (docs/part2/tokenizer.md)")
+        parties = [bytes([b]) for b in pretoken.encode("utf-8")]
+        while len(parties) > 1:
+            # Parmi les paires adjacentes, on cherche celle fusionnée le plus tôt à l'entraînement
+            rangs = [self.merge_ranks.get(pr, float("inf")) for pr in zip(parties, parties[1:])]
+            meilleur = min(range(len(rangs)), key=rangs.__getitem__)
+            if rangs[meilleur] == float("inf"):
+                break  # plus aucune fusion possible
+            parties = list(merge_pair(tuple(parties), (parties[meilleur], parties[meilleur + 1])))
+        return [self.token_to_id[p] for p in parties]
 
     def encode(self, text: str) -> list[int]:
         """Encode ``text`` into a list of token ids.
@@ -163,14 +240,25 @@ class Tokenizer:
         other chunks and encode each pre-token with :meth:`encode_pretoken`
         (use ``self._cache`` to avoid re-encoding frequent pre-tokens).
         """
-        raise NotImplementedError("Exercise: Tokenizer.encode (docs/part2/tokenizer.md)")
+        ids: list[int] = []
+        speciaux = set(self.special_tokens)
+        for morceau in split_on_special_tokens(text, self.special_tokens):
+            if morceau in speciaux:
+                ids.append(self.token_to_id[morceau.encode("utf-8")])
+                continue
+            for pretoken in pretokenize(morceau):
+                if pretoken not in self._cache:   # mémoïsation : les mots fréquents reviennent souvent
+                    self._cache[pretoken] = self.encode_pretoken(pretoken)
+                ids.extend(self._cache[pretoken])
+        return ids
 
     def decode(self, ids: list[int]) -> str:
         """Concatenate the bytes of the tokens and decode them as UTF-8.
 
         Invalid byte sequences are replaced by U+FFFD (``errors="replace"``).
         """
-        raise NotImplementedError("Exercise: Tokenizer.decode (docs/part2/tokenizer.md)")
+        # On recolle les octets puis on décode ; les séquences invalides deviennent U+FFFD
+        return b"".join(self.vocab[i] for i in ids).decode("utf-8", errors="replace")
 
     def encode_iterable(self, iterable: Iterable[str]):
         """Lazily encode an iterable of strings (e.g. a file, line by line) (given)."""
